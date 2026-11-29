@@ -1,8 +1,11 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_now.h>
 #include <WiFiUdp.h>
 #include "driver/ledc.h"
 #include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 // Khai báo chân kết nối
 #define PWMA GPIO_NUM_21
@@ -16,8 +19,8 @@
 #define PAN GPIO_NUM_25
 #define TILT GPIO_NUM_26
 
-// /dev/ttyUSB0
-// kiến thức mới
+//
+// biến cho wifi
 const char *WIFI_SSID = "CEEC_Tenda";
 const char *WIFI_PASS = "1denmuoi1";
 const uint16_t UDP_PORT = 4210;
@@ -26,12 +29,24 @@ uint8_t rx_buf[256];
 size_t rx_len = 0;
 size_t rx_idx = 0;
 
+//
+// biến điều khiển
 const uint32_t MAX_DUTY_MOTOR = 255;
 const uint32_t MAX_DUTY_SERVO = 16383;
 
 uint8_t pan_angle = 90;
 uint8_t tilt_angle = 90;
 float speed_limit = 0.3;
+
+uint8_t steering = 90;
+uint8_t speed = 90;
+
+//
+// biến cho task
+volatile bool is_ai_mode = false;
+TaskHandle_t AI_task_handler = NULL;
+TaskHandle_t Control_task_handler = NULL;
+
 void setup_gpio(gpio_num_t out_gpio)
 {
   const gpio_config_t io_conf_out = {
@@ -106,39 +121,196 @@ void setup_pwm_servo(gpio_num_t pwm_PAN, gpio_num_t pwm_TILT)
   ledc_channel_config(&ledc_channel_tilt);
 }
 
-void setup()
+void setup_wifi()
 {
-  // setup wifi
-  Serial.begin(115200);
-
   IPAddress ip(192, 168, 0, 245); // đây là IP tĩnh tự chọn trong UIT Public
   IPAddress gw(192, 168, 0, 1);
   IPAddress mask(255, 255, 255, 0);
 
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);
   WiFi.config(ip, gw, mask);
 
   if (WIFI_PASS != nullptr && WIFI_PASS[0] != '\0')
-  {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
-  }
   else
-  {
     WiFi.begin(WIFI_SSID);
-  }
 
-  while (WiFi.status() != WL_CONNECTED)
-  {
-    delay(300);
-    Serial.print(".");
-  }
+  delay(50);
+  if (WiFi.status() != WL_CONNECTED)
+    Serial.print("Không kết nối được wifi");
 
   Serial.println();
   Serial.print("ESP32 IP: ");
   Serial.println(WiFi.localIP());
 
   udp.begin(UDP_PORT);
+}
+
+void setup_wheel_direction(bool is_forward)
+{
+  uint8_t pad_1 = uint8_t(is_forward);
+  uint8_t pad_2 = uint8_t(not is_forward);
+
+  gpio_set_level(AIN1, pad_1);
+  gpio_set_level(AIN2, pad_2);
+  gpio_set_level(BIN1, pad_1);
+  gpio_set_level(BIN2, pad_2);
+}
+
+void change_motor_speed()
+{
+  float pan_loss_normalized, speed_a, speed_b;
+
+  if (not is_ai_mode)
+  {
+    pan_loss_normalized = ((180 - steering) - 90.0) / 90.0;
+    float motor_speed = (speed - 90.0) / 90.0;
+
+    if (motor_speed < 0)
+    {
+      setup_wheel_direction(false);
+      motor_speed = motor_speed * -1.0;
+    }
+    else
+      setup_wheel_direction(true);
+
+    pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
+
+    if ((pan_loss_normalized != 0.0) or (motor_speed != 0))
+    {
+      motor_speed = constrain(motor_speed, 0.3f, 0.5f);
+      // min thấp quá motor bị đơ
+      speed_a = constrain(motor_speed * (1 - pan_loss_normalized), 0.3f, 0.55f);
+      speed_b = constrain(motor_speed * (1 + pan_loss_normalized), 0.3f, 0.55f);
+    }
+    else
+    {
+      speed_a = 0.0;
+      speed_b = 0.0;
+    }
+  }
+  else
+  {
+    // scale lại để dùng tính duty, âm -> vật lệch trái, dương -> vật lệch phải
+    pan_loss_normalized = (pan_angle - 90.0) / 90.0;
+    pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
+
+    // công thức thay đổi speed theo loss
+    // ví dụ: lệch -0.5 (trái), scale bánh trái chậm 50% và bánh phải nhanh lên 150%
+    speed_a = constrain(speed_limit * (1 - pan_loss_normalized), 0.0f, 1.0f);
+    speed_b = constrain(speed_limit * (1 + pan_loss_normalized), 0.0f, 1.0f);
+  }
+
+  uint32_t duty_a = uint32_t(speed_a * MAX_DUTY_MOTOR);
+  uint32_t duty_b = uint32_t(speed_b * MAX_DUTY_MOTOR);
+
+  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty_a);
+  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+
+  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, duty_b);
+  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+}
+
+void change_servor_angle()
+{
+  // servo MG996R góc 0-(0.5ms), 90-(1.5ms), 180-(2.5ms) -> duty = duty_per_ms * pulse_witdh
+  float duty_per_ms = MAX_DUTY_SERVO / 20.0;
+  float pan_pulse_witdh = (pan_angle / 90.0) + 0.5;
+  float tilt_pulse_witdh = (tilt_angle / 90.0) + 0.5;
+
+  uint32_t pan_duty_val = duty_per_ms * pan_pulse_witdh;
+  uint32_t tilt_duty_val = duty_per_ms * tilt_pulse_witdh;
+
+  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, pan_duty_val);
+  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3, tilt_duty_val);
+  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2);
+  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3);
+}
+
+void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingData, int len)
+{
+  static bool last_require = false;
+  if (len == 5 && incomingData[0] == 0xAA)
+  {
+    uint8_t checksum = incomingData[0] ^ incomingData[1] ^ incomingData[2] ^ incomingData[3];
+
+    if (incomingData[4] == checksum)
+    {
+      steering = incomingData[1];
+      speed = incomingData[2];
+      bool require_mode_changing = incomingData[3];
+      if (require_mode_changing and (last_require != require_mode_changing))
+      {
+        is_ai_mode = not is_ai_mode;
+        pan_angle = 90;
+        tilt_angle = 90;
+        steering = 90;
+        speed = 90;
+        speed_limit = 0.3;
+
+        if (is_ai_mode)
+          xTaskNotifyGive(AI_task_handler);
+        else
+        {
+          change_servor_angle();
+          xTaskNotifyGive(Control_task_handler);
+        }
+      }
+      last_require = require_mode_changing;
+    }
+  }
+}
+
+void AI_task(void *pvParameters)
+{
+  while (1)
+  {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    while (is_ai_mode)
+    {
+      if (udp.parsePacket() >= 4)
+      {
+        uint8_t buf[4];
+        int n = udp.read(buf, 4);
+        if (n == 4 && buf[0] == 0xAA && buf[3] == (uint8_t)(buf[0] ^ buf[1] ^ buf[2]))
+        {
+          pan_angle = buf[1];
+          tilt_angle = buf[2];
+          change_servor_angle();
+          change_motor_speed();
+        }
+      }
+      vTaskDelay(pdMS_TO_TICKS(1));
+      // tránh watchdog vì task sẽ chay liên tục khi bật mode
+    }
+  }
+}
+
+void Control_task(void *pvParameters)
+{
+  while (1)
+  {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    while (not is_ai_mode)
+    {
+      change_motor_speed();
+      vTaskDelay(pdMS_TO_TICKS(5));
+      // tránh watchdog vì task sẽ chay liên tục khi bật mode
+    }
+  }
+}
+
+void setup()
+{
+  // thiết lập các kết nối Serial - Wifi - esp_now
+  Serial.begin(115200);
+  setup_wifi();
+  if (esp_now_init() != ESP_OK)
+  {
+    Serial.println("Lỗi khởi tạo ESP-NOW");
+    return;
+  }
 
   // MOTOR
   setup_gpio(PWMA);
@@ -168,64 +340,21 @@ void setup()
   // setup PWM_servo, dùng timer_1, channel_2/3
   setup_pwm_servo(PAN, TILT);
 
-  // set hướng xoay bánh cố định vì xe chỉ đi tiến nhanh chậm. có thể nâng cấp sau
-  gpio_set_level(AIN1, 1);
-  gpio_set_level(AIN2, 0);
-  gpio_set_level(BIN1, 1);
-  gpio_set_level(BIN2, 0);
-}
+  // set hướng xoay bánh cố định vì xe chỉ đi tiến nhanh chậm. có thể chỉnh base_speed
+  setup_wheel_direction(true);
 
-void change_motor_speed()
-{
-  // scale lại để dùng tính duty, âm -> vật lệch trái, dương -> vật lệch phải
-  float pan_loss_normalized = (pan_angle - 90.0) / 90.0;
+  // tạo task
+  xTaskCreate(AI_task, "AI mode", 2048, NULL, 3, &AI_task_handler);
+  xTaskCreate(Control_task, "Control mode", 2048, NULL, 3, &Control_task_handler);
+  xTaskNotifyGive(Control_task_handler);
 
-  // công thức thay đổi speed theo loss
-  // ví dụ: lệch -0.5 (trái), scale bánh trái chậm 50% và bánh phải nhanh lên 150%
-  float speed_a = speed_limit * (1 - pan_loss_normalized);
-  float speed_b = -speed_limit * (-1.0 - pan_loss_normalized);
-
-  uint32_t duty_a = uint32_t(speed_a * MAX_DUTY_MOTOR);
-  uint32_t duty_b = uint32_t(speed_b * MAX_DUTY_MOTOR);
-
-  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty_a);
-  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-
-  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, duty_b);
-  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
-}
-
-void change_servor_angle()
-{
-  // servo MG996R góc 0-(0.5ms), 90-(1.5ms), 180-(2.5ms) -> duty = duty_per_ms * pulse_witdh
-  float duty_per_ms = MAX_DUTY_SERVO / 20.0;
-  float pan_pulse_witdh = (pan_angle / 90.0) + 0.5;
-  float tilt_pulse_witdh = (tilt_angle / 90.0) + 0.5;
-
-  uint32_t pan_duty_val = duty_per_ms * pan_pulse_witdh;
-  uint32_t tilt_duty_val = duty_per_ms * tilt_pulse_witdh;
-
-  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, pan_duty_val);
-  ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3, tilt_duty_val);
-  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2);
-  ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3);
+  // đăng kí callback của esp-now, sau tạo task vì có thể lệnh đến trước
+  esp_now_register_recv_cb(OnDataRecv);
 }
 
 void loop()
 {
-
-  if (udp.parsePacket() >= 4)
-  {
-    uint8_t buf[4];
-    int n = udp.read(buf, 4);
-    if (n == 4 && buf[0] == 0xAA && buf[3] == (uint8_t)(buf[0] ^ buf[1] ^ buf[2]))
-    {
-      pan_angle = buf[1];
-      tilt_angle = buf[2];
-      change_servor_angle();
-      change_motor_speed();
-    }
-  }
+  vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
 // quy ước: A là bánh trái và ngược lại
