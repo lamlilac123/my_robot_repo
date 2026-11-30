@@ -261,9 +261,13 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
         speed_limit = 0.3;
 
         if (is_ai_mode)
+        {
+          change_servor_angle();
           xTaskNotifyGive(AI_task_handler);
+        }
         else
         {
+          tilt_angle = 0;
           change_servor_angle();
           xTaskNotifyGive(Control_task_handler);
         }
