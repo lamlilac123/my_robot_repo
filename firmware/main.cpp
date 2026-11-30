@@ -250,10 +250,10 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
     {
       steering = incomingData[1];
       speed = incomingData[2];
-      bool require_mode_changing = incomingData[3];
-      if (require_mode_changing and (last_require != require_mode_changing))
+      bool selected_mode = incomingData[3];
+      if (last_require != selected_mode)
       {
-        is_ai_mode = not is_ai_mode;
+        is_ai_mode = selected_mode;
         pan_angle = 90;
         tilt_angle = 90;
         steering = 90;
@@ -272,7 +272,7 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
           xTaskNotifyGive(Control_task_handler);
         }
       }
-      last_require = require_mode_changing;
+      last_require = selected_mode;
     }
   }
 }

@@ -19,6 +19,7 @@ adc_oneshot_unit_handle_t adc1_handle = NULL;
 const int DEAD_ZONE = 200;
 int x_CENTER = 2048, y_CENTER = 2048;
 volatile bool require_mode_changing = false;
+volatile bool last_require_mode_changing = false;
 bool last_btn_state = 1;
 
 // Biến dùng cho esp-now
@@ -26,9 +27,20 @@ uint8_t currentChannel = 1;
 volatile bool isPaired = false;
 uint8_t myControllerMsg[5];
 
+volatile int64_t last_isr_time = 0;
+volatile int64_t last_control_time = 0;
+const int64_t DEBOUNCE_TIME_US = 200000; // 200ms = 200,000 us
+const int64_t CONTROL_TIME_US = 20000;   // 20ms = 20,000 us
+
 void IRAM_ATTR button_interupt_handler(void *arg)
 {
-  require_mode_changing = true;
+  int64_t current_time = esp_timer_get_time();
+
+  if (current_time - last_isr_time > DEBOUNCE_TIME_US)
+  {
+    require_mode_changing = not require_mode_changing;
+    last_isr_time = current_time;
+  }
 }
 
 void OnDataSent(const wifi_tx_info_t *info, esp_now_send_status_t status)
@@ -159,9 +171,12 @@ void loop()
   Serial.printf("steering: %d | speed: %d\n", steering, speed);
   Serial.printf("mode change: %d\n", int(require_mode_changing));
   Serial.println();
-  if (require_mode_changing)
-    require_mode_changing = false;
 
-  esp_now_send(receiverMac, myControllerMsg, sizeof(myControllerMsg));
-  delay(18); // Gửi tần số 50Hz, có thể chống bounce luôn
+  int64_t current_time = esp_timer_get_time();
+
+  if (current_time - last_control_time > CONTROL_TIME_US)
+  {
+    esp_now_send(receiverMac, myControllerMsg, sizeof(myControllerMsg));
+    last_control_time = current_time;
+  }
 }
