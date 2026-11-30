@@ -241,7 +241,7 @@ void change_servor_angle()
 
 void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingData, int len)
 {
-  static bool last_require = false;
+  static bool last_require = true;
   if (len == 5 && incomingData[0] == 0xAA)
   {
     uint8_t checksum = incomingData[0] ^ incomingData[1] ^ incomingData[2] ^ incomingData[3];
