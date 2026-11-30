@@ -40,6 +40,7 @@ float speed_limit = 0.3;
 
 uint8_t steering = 90;
 uint8_t speed = 90;
+bool last_direction_is_forward = true;
 
 //
 // biến cho task
@@ -147,15 +148,30 @@ void setup_wifi()
   udp.begin(UDP_PORT);
 }
 
-void setup_wheel_direction(bool is_forward)
+void setup_wheel_direction(float motor_speed)
 {
-  uint8_t pad_1 = uint8_t(is_forward);
-  uint8_t pad_2 = uint8_t(not is_forward);
+  if (motor_speed == 0.0)
+  {
+    gpio_set_level(AIN1, last_direction_is_forward);
+    gpio_set_level(AIN2, not(last_direction_is_forward));
+    gpio_set_level(BIN1, last_direction_is_forward);
+    gpio_set_level(BIN2, not(last_direction_is_forward));
+    return;
+  }
 
-  gpio_set_level(AIN1, pad_1);
-  gpio_set_level(AIN2, pad_2);
-  gpio_set_level(BIN1, pad_1);
-  gpio_set_level(BIN2, pad_2);
+  bool is_going_forward = motor_speed > 0;
+  if (is_going_forward != last_direction_is_forward)
+  {
+    gpio_set_level(AIN1, is_going_forward);
+    gpio_set_level(AIN2, not(is_going_forward));
+    gpio_set_level(BIN1, is_going_forward);
+    gpio_set_level(BIN2, not(is_going_forward));
+  }
+
+  if (is_going_forward)
+    last_direction_is_forward = true;
+  else
+    last_direction_is_forward = false;
 }
 
 void change_motor_speed()
@@ -165,24 +181,19 @@ void change_motor_speed()
   if (not is_ai_mode)
   {
     pan_loss_normalized = ((180 - steering) - 90.0) / 90.0;
+    pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
     float motor_speed = (speed - 90.0) / 90.0;
 
-    if (motor_speed < 0)
-    {
-      setup_wheel_direction(false);
-      motor_speed = motor_speed * -1.0;
-    }
-    else
-      setup_wheel_direction(true);
+    setup_wheel_direction(motor_speed);
 
-    pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
+    if (motor_speed < 0)
+      motor_speed = -1.0 * motor_speed;
 
     if ((pan_loss_normalized != 0.0) or (motor_speed != 0))
     {
-      motor_speed = constrain(motor_speed, 0.3f, 0.5f);
-      // min thấp quá motor bị đơ
-      speed_a = constrain(motor_speed * (1 - pan_loss_normalized), 0.3f, 0.55f);
-      speed_b = constrain(motor_speed * (1 + pan_loss_normalized), 0.3f, 0.55f);
+      motor_speed = constrain(motor_speed, 0.2f, 1.0f);
+      speed_a = constrain(motor_speed * (1 - pan_loss_normalized), 0.2f, 0.5f);
+      speed_b = constrain(motor_speed * (1 + pan_loss_normalized), 0.2f, 0.5f);
     }
     else
     {
@@ -341,7 +352,7 @@ void setup()
   setup_pwm_servo(PAN, TILT);
 
   // set hướng xoay bánh cố định vì xe chỉ đi tiến nhanh chậm. có thể chỉnh base_speed
-  setup_wheel_direction(true);
+  setup_wheel_direction(1.0);
 
   // tạo task
   xTaskCreate(AI_task, "AI mode", 2048, NULL, 3, &AI_task_handler);
