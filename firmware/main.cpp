@@ -35,8 +35,8 @@ const uint32_t MAX_DUTY_MOTOR = 255;
 const uint32_t MAX_DUTY_SERVO = 16383;
 
 uint8_t pan_angle = 90;
-uint8_t tilt_angle = 90;
-float speed_limit = 0.55;
+uint8_t tilt_angle = 0;
+float speed_limit = 0.7;
 
 uint8_t steering = 90;
 uint8_t speed = 90;
@@ -209,8 +209,8 @@ void change_motor_speed()
 
     // công thức thay đổi speed theo loss
     // ví dụ: lệch -0.5 (trái), scale bánh trái chậm 50% và bánh phải nhanh lên 150%
-    speed_a = constrain(1 - pan_loss_normalized, 0.1f, speed_limit);
-    speed_b = constrain(1 + pan_loss_normalized, 0.1f, speed_limit);
+    speed_a = constrain(0.35 * (1 - pan_loss_normalized), 0.1f, 0.5f);
+    speed_b = constrain(0.35 * (1 + pan_loss_normalized), 0.1f, 0.5f);
   }
 
   uint32_t duty_a = uint32_t(speed_a * MAX_DUTY_MOTOR);
@@ -241,7 +241,7 @@ void change_servor_angle()
 
 void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingData, int len)
 {
-  static bool last_require = true;
+  static bool last_require = false;
   if (len == 5 && incomingData[0] == 0xAA)
   {
     uint8_t checksum = incomingData[0] ^ incomingData[1] ^ incomingData[2] ^ incomingData[3];
@@ -257,7 +257,6 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
         pan_angle = 90;
         steering = 90;
         speed = 90;
-        speed_limit = 0.3;
 
         if (is_ai_mode)
         {
