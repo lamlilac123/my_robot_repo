@@ -36,7 +36,7 @@ const uint32_t MAX_DUTY_SERVO = 16383;
 
 uint8_t pan_angle = 90;
 uint8_t tilt_angle = 90;
-float speed_limit = 0.3;
+float speed_limit = 0.55;
 
 uint8_t steering = 90;
 uint8_t speed = 90;
@@ -209,8 +209,8 @@ void change_motor_speed()
 
     // công thức thay đổi speed theo loss
     // ví dụ: lệch -0.5 (trái), scale bánh trái chậm 50% và bánh phải nhanh lên 150%
-    speed_a = constrain(speed_limit * (1 - pan_loss_normalized), 0.0f, 1.0f);
-    speed_b = constrain(speed_limit * (1 + pan_loss_normalized), 0.0f, 1.0f);
+    speed_a = constrain(1 - pan_loss_normalized, 0.1f, speed_limit);
+    speed_b = constrain(1 + pan_loss_normalized, 0.1f, speed_limit);
   }
 
   uint32_t duty_a = uint32_t(speed_a * MAX_DUTY_MOTOR);
@@ -255,20 +255,18 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
       {
         is_ai_mode = selected_mode;
         pan_angle = 90;
-        tilt_angle = 90;
         steering = 90;
         speed = 90;
         speed_limit = 0.3;
 
         if (is_ai_mode)
         {
-          change_servor_angle();
+          tilt_angle = 90;
           xTaskNotifyGive(AI_task_handler);
         }
         else
         {
           tilt_angle = 0;
-          change_servor_angle();
           xTaskNotifyGive(Control_task_handler);
         }
       }
@@ -282,6 +280,8 @@ void AI_task(void *pvParameters)
   while (1)
   {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    change_servor_angle();
+    setup_wheel_direction(1.0);
     while (is_ai_mode)
     {
       if (udp.parsePacket() >= 4)
@@ -307,6 +307,7 @@ void Control_task(void *pvParameters)
   while (1)
   {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    change_servor_angle();
     while (not is_ai_mode)
     {
       change_motor_speed();
