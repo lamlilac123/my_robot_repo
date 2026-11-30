@@ -9,7 +9,7 @@
 uint8_t receiverMac[] = {0xB4, 0xBF, 0xE9, 0xFB, 0x5A, 0x14};
 
 // Khai báo chân kết nối
-#define BUTTON GPIO_NUM_18
+#define BUTTON GPIO_NUM_23
 #define JOY_X_CH ADC_CHANNEL_7 // GPIO 35 -> nối vào 34
 #define JOY_Y_CH ADC_CHANNEL_6 // GPIO 34 -> nối và0 35
 
