@@ -50,14 +50,18 @@ class inference_node(Node):
         self.model = ort.InferenceSession(MODEL_ONNX_PATH)
         self.input_name = self.model.get_inputs()[0].name
 
+        self.Kp = 0.3
+        self.last_x_error = 1
+        self.last_y_error = 1
         self.in_w = 320
         self.in_h = 192
-        self.max_angle_one_side = 55
-        self.base_confidence = 0.25
+        self.max_angle_one_side_horizon = 55
+        self.max_angle_one_side_vertical = 35
+        self.base_confidence = 0.5
 
 
-        self.last_pan_angle = 90
-        self.last_tilt_angle = 90
+        self.last_pan_angle = 103
+        self.last_tilt_angle = 114
 
         self.servo_pub_ = self.create_publisher(Int32MultiArray, "servo_angles", 1)
  
@@ -78,13 +82,32 @@ class inference_node(Node):
         x_error = xcent - half_width
         y_error = ycent - half_height
 
+        if(x_error == 0 < 25):
+            x_error = 0
+        if(y_error == 0 < 25):
+            y_error = 0
+
+        Kd_x = 1/(self.last_x_error)
+        Kd_y = 1/(self.last_y_error)
+
         # self.max_angle_one_side là lệch tối đa về 1 phía mà cam có thể thấy dc mà ko cần xoay 
         # dữ liệu đo ước lương và đo đạc từ webcam laptop
-        x_angle_error = -1*int((x_error / half_width)*self.max_angle_one_side)
-        y_angle_error = -1*int((y_error / half_height)*self.max_angle_one_side)
+        x_angle_error = -1*int(Kd_x*self.Kp*(x_error / half_width)*self.max_angle_one_side_horizon)
+        y_angle_error = -1*int(Kd_y*self.Kp*(y_error / half_height)*self.max_angle_one_side_vertical)
+
+        x_angle_error = max(-3, min(3, x_angle_error))
+        y_angle_error = max(-3, min(3, y_angle_error))
+        self.last_x_error = abs(x_angle_error) + 1
+        self.last_y_error = abs(y_angle_error) + 1
 
         x_aim_angle = max(0, min(180, self.last_pan_angle + x_angle_error))
         y_aim_angle = max(0, min(180, self.last_tilt_angle + y_angle_error))
+
+        self.last_pan_angle = x_aim_angle
+        self.last_tilt_angle = y_aim_angle
+
+        self.get_logger().info(f"X Aim error: {x_aim_angle} | Y Aim Angle: {y_aim_angle}")
+
 
         #self.last_pan_angle = x_aim_angle
         #self.last_pan_angle = y_aim_angle
@@ -158,13 +181,14 @@ class inference_node(Node):
                 cv2.line(cv_img, (W//2, H//2), (int(cx), int(cy)), (0, 255, 0), 3)
                 cv2.rectangle(cv_img, (xmin, ymin), (xmax, ymax), (255, 0, 0), 4)
 
-                self.get_logger().info(f"inference latency: {1000*(t2-t1):.0f}ms")
+                #self.get_logger().info(f"inference latency: {1000*(t2-t1):.0f}ms")
             else:
                 self.get_logger().info(f"không tìm thấy vật thể")
             t3 = time.perf_counter()
             cv2.imshow('visualization', cv_img)
             cv2.waitKey(1)
             t4 = time.perf_counter()
+
 
             # đo được: preprocess~1ms | inference~14ms | postprocess~3ms | visualization~6ms  
             # tổng cả thread infer khoảng 22ms-30ms
