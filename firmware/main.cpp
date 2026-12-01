@@ -42,6 +42,7 @@ uint8_t steering = 90;
 uint8_t speed = 90;
 bool last_direction_is_forward = true;
 
+bool skip = false;
 //
 // biến cho task
 volatile bool is_ai_mode = false;
@@ -168,10 +169,7 @@ void setup_wheel_direction(float motor_speed)
     gpio_set_level(BIN2, not(is_going_forward));
   }
 
-  if (is_going_forward)
-    last_direction_is_forward = true;
-  else
-    last_direction_is_forward = false;
+  last_direction_is_forward = is_going_forward;
 }
 
 void change_motor_speed()
@@ -208,7 +206,6 @@ void change_motor_speed()
     pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
 
     // công thức thay đổi speed theo loss
-    // ví dụ: lệch -0.5 (trái), scale bánh trái chậm 50% và bánh phải nhanh lên 150%
     speed_a = constrain(0.35 * (1 - pan_loss_normalized), 0.1f, 0.5f);
     speed_b = constrain(0.35 * (1 + pan_loss_normalized), 0.1f, 0.5f);
   }
@@ -241,7 +238,7 @@ void change_servor_angle()
 
 void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingData, int len)
 {
-  static bool last_require = false;
+  static bool last_require = true; // true: AI mode, false: Control mode
   if (len == 5 && incomingData[0] == 0xAA)
   {
     uint8_t checksum = incomingData[0] ^ incomingData[1] ^ incomingData[2] ^ incomingData[3];
@@ -283,18 +280,23 @@ void AI_task(void *pvParameters)
     setup_wheel_direction(1.0);
     while (is_ai_mode)
     {
-      if (udp.parsePacket() >= 4)
+      if (not skip and udp.parsePacket() >= 4)
       {
         uint8_t buf[4];
         int n = udp.read(buf, 4);
         if (n == 4 && buf[0] == 0xAA && buf[3] == (uint8_t)(buf[0] ^ buf[1] ^ buf[2]))
         {
-          pan_angle = buf[1];
-          tilt_angle = buf[2];
+          uint8_t new_pan_angle = buf[1];
+          uint8_t new_tilt_angle = buf[2];
+          int diff_pan = (int)new_pan_angle - (int)pan_angle;
+          int diff_tilt = (int)new_tilt_angle - (int)tilt_angle;
+          pan_angle = constrain((int)pan_angle + constrain(diff_pan, -4, 4), 0, 180);
+          tilt_angle = constrain((int)tilt_angle + constrain(diff_tilt, -4, 4), 0, 180);
           change_servor_angle();
           change_motor_speed();
         }
       }
+      skip = not skip;
       vTaskDelay(pdMS_TO_TICKS(1));
       // tránh watchdog vì task sẽ chay liên tục khi bật mode
     }
