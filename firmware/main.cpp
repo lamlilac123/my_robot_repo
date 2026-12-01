@@ -42,7 +42,6 @@ uint8_t steering = 90;
 uint8_t speed = 90;
 bool last_direction_is_forward = true;
 
-bool skip = false;
 //
 // biến cho task
 volatile bool is_ai_mode = false;
@@ -280,7 +279,7 @@ void AI_task(void *pvParameters)
     setup_wheel_direction(1.0);
     while (is_ai_mode)
     {
-      if (not skip and udp.parsePacket() >= 4)
+      if (udp.parsePacket() >= 4)
       {
         uint8_t buf[4];
         int n = udp.read(buf, 4);
@@ -296,7 +295,6 @@ void AI_task(void *pvParameters)
           change_motor_speed();
         }
       }
-      skip = not skip;
       vTaskDelay(pdMS_TO_TICKS(1));
       // tránh watchdog vì task sẽ chay liên tục khi bật mode
     }
