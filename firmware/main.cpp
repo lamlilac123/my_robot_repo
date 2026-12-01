@@ -357,11 +357,11 @@ void setup()
 
   // set hướng xoay bánh cố định vì xe chỉ đi tiến nhanh chậm. có thể chỉnh base_speed
   setup_wheel_direction(1.0);
+  change_servor_angle();
 
   // tạo task
   xTaskCreate(AI_task, "AI mode", 2048, NULL, 3, &AI_task_handler);
   xTaskCreate(Control_task, "Control mode", 2048, NULL, 3, &Control_task_handler);
-  xTaskNotifyGive(Control_task_handler);
 
   // đăng kí callback của esp-now, sau tạo task vì có thể lệnh đến trước
   esp_now_register_recv_cb(OnDataRecv);
