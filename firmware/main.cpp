@@ -34,13 +34,12 @@ size_t rx_idx = 0;
 const uint32_t MAX_DUTY_MOTOR = 255;
 const uint32_t MAX_DUTY_SERVO = 16383;
 
-uint8_t pan_angle = 90;
-uint8_t tilt_angle = 0;
-float speed_limit = 0.7;
+volatile uint8_t pan_angle = 90;
+volatile uint8_t tilt_angle = 90;
 
-uint8_t steering = 90;
-uint8_t speed = 90;
-bool last_direction_is_forward = true;
+volatile uint8_t steering = 90;
+volatile uint8_t speed = 90;
+volatile bool last_direction_is_forward = true;
 
 //
 // biến cho task
@@ -66,7 +65,7 @@ void setup_pwm_motor(gpio_num_t pwm_A, gpio_num_t pwm_B)
       .speed_mode = LEDC_LOW_SPEED_MODE,
       .duty_resolution = LEDC_TIMER_8_BIT, // RESOLUTION 0-255
       .timer_num = LEDC_TIMER_0,           // TIMER
-      .freq_hz = 20000,                    // Hz
+      .freq_hz = 1000,                     // Hz
       .clk_cfg = LEDC_AUTO_CLK};
   ledc_timer_config(&ledc_timer);
 
@@ -171,6 +170,14 @@ void setup_wheel_direction(float motor_speed)
   last_direction_is_forward = is_going_forward;
 }
 
+void setup_wheel_coasting()
+{
+  gpio_set_level(AIN1, 0);
+  gpio_set_level(AIN2, 0);
+  gpio_set_level(BIN1, 0);
+  gpio_set_level(BIN2, 0);
+}
+
 void change_motor_speed()
 {
   float pan_loss_normalized, speed_a, speed_b;
@@ -181,19 +188,19 @@ void change_motor_speed()
     pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
     float motor_speed = (speed - 90.0) / 90.0;
 
-    setup_wheel_direction(motor_speed);
-
-    if (motor_speed < 0)
-      motor_speed = -1.0 * motor_speed;
-
     if ((pan_loss_normalized != 0.0) or (motor_speed != 0))
     {
-      motor_speed = constrain(motor_speed, 0.2f, 1.0f);
-      speed_a = constrain(motor_speed * (1 - pan_loss_normalized), 0.2f, 0.5f);
-      speed_b = constrain(motor_speed * (1 + pan_loss_normalized), 0.2f, 0.5f);
+      setup_wheel_direction(motor_speed);
+      if (motor_speed < 0)
+        motor_speed = -1.0 * motor_speed;
+
+      motor_speed = constrain(motor_speed, 0.4f, 1.0f);
+      speed_a = constrain(motor_speed * (1 - pan_loss_normalized), 0.4f, 0.75f);
+      speed_b = constrain(motor_speed * (1 + pan_loss_normalized), 0.4f, 0.75f);
     }
     else
     {
+      setup_wheel_coasting();
       speed_a = 0.0;
       speed_b = 0.0;
     }
@@ -205,8 +212,8 @@ void change_motor_speed()
     pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
 
     // công thức thay đổi speed theo loss
-    speed_a = constrain(0.35 * (1 - pan_loss_normalized), 0.1f, 0.5f);
-    speed_b = constrain(0.35 * (1 + pan_loss_normalized), 0.1f, 0.5f);
+    speed_a = constrain(0.35 * (1 - pan_loss_normalized), 0.35f, 0.65f);
+    speed_b = constrain(0.35 * (1 + pan_loss_normalized), 0.35f, 0.65f);
   }
 
   uint32_t duty_a = uint32_t(speed_a * MAX_DUTY_MOTOR);
@@ -251,17 +258,16 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
       {
         is_ai_mode = selected_mode;
         pan_angle = 90;
+        tilt_angle = 90;
         steering = 90;
         speed = 90;
 
         if (is_ai_mode)
         {
-          tilt_angle = 90;
           xTaskNotifyGive(AI_task_handler);
         }
         else
         {
-          tilt_angle = 0;
           xTaskNotifyGive(Control_task_handler);
         }
       }
@@ -277,6 +283,7 @@ void AI_task(void *pvParameters)
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     change_servor_angle();
     setup_wheel_direction(1.0);
+    delay(450);
     while (is_ai_mode)
     {
       if (udp.parsePacket() >= 4)
@@ -307,6 +314,7 @@ void Control_task(void *pvParameters)
   {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     change_servor_angle();
+    delay(450);
     while (not is_ai_mode)
     {
       change_motor_speed();
@@ -360,8 +368,8 @@ void setup()
   change_servor_angle();
 
   // tạo task
-  xTaskCreate(AI_task, "AI mode", 2048, NULL, 3, &AI_task_handler);
-  xTaskCreate(Control_task, "Control mode", 2048, NULL, 3, &Control_task_handler);
+  xTaskCreate(AI_task, "AI mode", 4096, NULL, 3, &AI_task_handler);
+  xTaskCreate(Control_task, "Control mode", 4096, NULL, 3, &Control_task_handler);
 
   // đăng kí callback của esp-now, sau tạo task vì có thể lệnh đến trước
   esp_now_register_recv_cb(OnDataRecv);
