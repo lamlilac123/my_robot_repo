@@ -1,7 +1,26 @@
+/*
+- Phiên bản firmware này là khi tác giả đã đọc blog về Action Chunking trong Imitation Learning. Từ đó biết về ý tưởng vòng lặp mở và chỉnh sửa tần số điều khiển để phù hợp thực tế hơn.
+
+- Sau khi củng cố kiến thức lại thì tác giả biết về tần suất như sau:
++ tầng lập kế hoạch (VLA, lập kế hoạch dài hạn): 0.1Hz - 5Hz -> chưa học và ứng dụng tới
++ tầng hành động (xuất ra action, như góc và tốc độ): 15Hz - 50Hz -> chính là tầng inference_AI xuất ra góc, hoặc tầng gửi lệnh esp-now
++ tầng điều khiển cấp thấp (truyền PWM mới, như 1000Hz ở motor DC): 500Hz - 20kHz -> tần suất tín hiệu PWM, servo MG996R là ngoại lệ
+
+-> Cần thay đổi:
+1. Sửa tần số gửi esp_now bên control_chip từ 50Hz về 20Hz => DONE
+
+2. Cho task General_control chạy tần suất cao với motor DC ~200Hz - 150Hz(5ms - 6.5ms) => phần này PWM_timer đã handle
+-> ta chỉ cần handle nó theo tín hiệu thay vì chỉnh tốc độ
+
+3. Gọi hàm change_servo_angle ở tần suất > 20Hz vì đặc trưng phần cứng nhận tính hiệu (nên lồng vào vòng đọc AI_mode) => DONE
+-> có độ trễ phản ứng từ 1 - 19ms vì ko dùng interupt -> số từ 50Hz - 25Hz (thỏa cả điều kiện servo lẫn tầng action)
+*/
+
+// nếu bị đứng bánh xe thì thử tăng min_speed
+
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
-#include <WiFiUdp.h>
 #include "driver/ledc.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
@@ -15,6 +34,7 @@
 #define BIN1 GPIO_NUM_17
 #define BIN2 GPIO_NUM_16
 #define PWMB GPIO_NUM_4
+#define VCC GPIO_NUM_23
 
 #define PAN GPIO_NUM_25
 #define TILT GPIO_NUM_26
@@ -25,27 +45,33 @@ const char *WIFI_SSID = "CEEC_Tenda";
 const char *WIFI_PASS = "1denmuoi1";
 const uint16_t UDP_PORT = 4210;
 WiFiUDP udp;
-uint8_t rx_buf[256];
-size_t rx_len = 0;
-size_t rx_idx = 0;
 
 //
 // biến điều khiển
 const uint32_t MAX_DUTY_MOTOR = 255;
 const uint32_t MAX_DUTY_SERVO = 16383;
+const int64_t CONTROL_PERIOD_US = 20000; // 20ms = 20,000 us
 
-volatile uint8_t pan_angle = 90;
-volatile uint8_t tilt_angle = 90;
+const float AI_BASE = 0.40f; // tốc độ khi vật nằm giữa
+const float AI_MAX = 0.60f;  // nâng trần để bánh ngoài chạy nhanh hơn
+const float AI_MIN = 0.25f;  // hạ sàn để bánh trong chậm hơn
+const float AI_KP = 0.40f;   // gấp đôi độ nhạy bẻ lái
+
+volatile uint8_t pan_angle = 0;
+volatile uint8_t tilt_angle = 98;
 
 volatile uint8_t steering = 90;
 volatile uint8_t speed = 90;
 volatile bool last_direction_is_forward = true;
 
+volatile int64_t last_control_time = 0;
+
 //
 // biến cho task
 volatile bool is_ai_mode = false;
-TaskHandle_t AI_task_handler = NULL;
-TaskHandle_t Control_task_handler = NULL;
+volatile bool changing_mode = false;
+volatile bool wheel_pins_coasting = true;
+TaskHandle_t General_control_task_handler = NULL;
 
 void setup_gpio(gpio_num_t out_gpio)
 {
@@ -147,6 +173,11 @@ void setup_wifi()
   udp.begin(UDP_PORT);
 }
 
+///
+///
+///
+///
+
 void setup_wheel_direction(float motor_speed)
 {
   if (motor_speed == 0.0)
@@ -155,19 +186,20 @@ void setup_wheel_direction(float motor_speed)
     gpio_set_level(AIN2, not(last_direction_is_forward));
     gpio_set_level(BIN1, last_direction_is_forward);
     gpio_set_level(BIN2, not(last_direction_is_forward));
+    wheel_pins_coasting = false;
     return;
   }
 
   bool is_going_forward = motor_speed > 0;
-  if (is_going_forward != last_direction_is_forward)
+  if (is_going_forward != last_direction_is_forward || wheel_pins_coasting)
   {
     gpio_set_level(AIN1, is_going_forward);
     gpio_set_level(AIN2, not(is_going_forward));
     gpio_set_level(BIN1, is_going_forward);
     gpio_set_level(BIN2, not(is_going_forward));
+    last_direction_is_forward = is_going_forward;
+    wheel_pins_coasting = false;
   }
-
-  last_direction_is_forward = is_going_forward;
 }
 
 void setup_wheel_coasting()
@@ -176,6 +208,7 @@ void setup_wheel_coasting()
   gpio_set_level(AIN2, 0);
   gpio_set_level(BIN1, 0);
   gpio_set_level(BIN2, 0);
+  wheel_pins_coasting = true;
 }
 
 void change_motor_speed()
@@ -191,12 +224,20 @@ void change_motor_speed()
     if ((pan_loss_normalized != 0.0) or (motor_speed != 0))
     {
       setup_wheel_direction(motor_speed);
+
       if (motor_speed < 0)
         motor_speed = -1.0 * motor_speed;
 
-      motor_speed = constrain(motor_speed, 0.4f, 1.0f);
-      speed_a = constrain(motor_speed * (1 - pan_loss_normalized), 0.4f, 0.75f);
-      speed_b = constrain(motor_speed * (1 + pan_loss_normalized), 0.4f, 0.75f);
+      if (motor_speed == 0.0)
+      {
+        speed_a = constrain(1 - pan_loss_normalized, 0.2f, 0.6f);
+        speed_b = constrain(1 + pan_loss_normalized, 0.2f, 0.6f);
+      }
+      else
+      {
+        speed_a = constrain(0.4 * (1 - pan_loss_normalized), 0.2f, 0.6f);
+        speed_b = constrain(0.4 * (1 + pan_loss_normalized), 0.2f, 0.6f);
+      }
     }
     else
     {
@@ -207,13 +248,13 @@ void change_motor_speed()
   }
   else
   {
-    // scale lại để dùng tính duty, âm -> vật lệch trái, dương -> vật lệch phải
+    setup_wheel_direction(1.0); // AI mode chỉ đi tiến, ko đi lùi
+    // âm -> vật lệch trái, dương -> vật lệch phải
     pan_loss_normalized = (pan_angle - 90.0) / 90.0;
     pan_loss_normalized = constrain(pan_loss_normalized, -1.0f, 1.0f);
 
-    // công thức thay đổi speed theo loss
-    speed_a = constrain(0.35 * (1 - pan_loss_normalized), 0.35f, 0.65f);
-    speed_b = constrain(0.35 * (1 + pan_loss_normalized), 0.35f, 0.65f);
+    speed_a = constrain(AI_BASE - AI_KP * pan_loss_normalized, AI_MIN, AI_MAX);
+    speed_b = constrain(AI_BASE + AI_KP * pan_loss_normalized, AI_MIN, AI_MAX);
   }
 
   uint32_t duty_a = uint32_t(speed_a * MAX_DUTY_MOTOR);
@@ -242,6 +283,11 @@ void change_servor_angle()
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_3);
 }
 
+///
+///
+///
+///
+
 void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingData, int len)
 {
   static bool last_require = true; // true: AI mode, false: Control mode
@@ -254,40 +300,48 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
       steering = incomingData[1];
       speed = incomingData[2];
       bool selected_mode = incomingData[3];
+
       if (last_require != selected_mode)
       {
         is_ai_mode = selected_mode;
+
         pan_angle = 90;
-        tilt_angle = 90;
+        tilt_angle = 98;
         steering = 90;
         speed = 90;
 
-        if (is_ai_mode)
-        {
-          xTaskNotifyGive(AI_task_handler);
-        }
-        else
-        {
-          xTaskNotifyGive(Control_task_handler);
-        }
+        last_require = selected_mode;
+        changing_mode = true;
       }
-      last_require = selected_mode;
     }
   }
 }
 
-void AI_task(void *pvParameters)
+void General_control_task(void *pvParameters)
 {
+  // nếu là AI mode thì đọc data từ UDP, nếu là Control mode thì đọc data từ esp-now. Chỉ cần thay đổi biến global và đổi mode
   while (1)
   {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    change_servor_angle();
-    setup_wheel_direction(1.0);
-    delay(450);
-    while (is_ai_mode)
+    if (changing_mode)
     {
-      if (udp.parsePacket() >= 4)
+      change_servor_angle();  // chỉnh servo về 90-90
+      setup_wheel_coasting(); // chỉnh motor về 0-0
+      ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+      ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+      ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 0);
+      ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+      changing_mode = false;
+      delay(450); // delay 450ms để cho servo về vị trí ổn định -> giảm tải và ngốn dòng
+    }
+
+    int64_t current_time = esp_timer_get_time();
+    if (is_ai_mode)
+    {
+      if ((current_time - last_control_time >= CONTROL_PERIOD_US) && (udp.parsePacket() >= 4))
       {
+        last_control_time = current_time;
+
         uint8_t buf[4];
         int n = udp.read(buf, 4);
         if (n == 4 && buf[0] == 0xAA && buf[3] == (uint8_t)(buf[0] ^ buf[1] ^ buf[2]))
@@ -296,30 +350,20 @@ void AI_task(void *pvParameters)
           uint8_t new_tilt_angle = buf[2];
           int diff_pan = (int)new_pan_angle - (int)pan_angle;
           int diff_tilt = (int)new_tilt_angle - (int)tilt_angle;
-          pan_angle = constrain((int)pan_angle + constrain(diff_pan, -4, 4), 0, 180);
-          tilt_angle = constrain((int)tilt_angle + constrain(diff_tilt, -4, 4), 0, 180);
-          change_servor_angle();
-          change_motor_speed();
+          pan_angle = constrain((int)pan_angle + constrain(diff_pan, -8, 8), 0, 180);
+          tilt_angle = constrain((int)tilt_angle + constrain(diff_tilt, -8, 8), 0, 180);
+          change_servor_angle(); // chung tần số với inference
+          change_motor_speed();  // chuyển qua chạy 20ms luôn vì lý thuyết 1kHz đã dc PWM_timer handless
         }
       }
-      vTaskDelay(pdMS_TO_TICKS(1));
-      // tránh watchdog vì task sẽ chay liên tục khi bật mode
     }
-  }
-}
-
-void Control_task(void *pvParameters)
-{
-  while (1)
-  {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    change_servor_angle();
-    delay(450);
-    while (not is_ai_mode)
+    else
     {
-      change_motor_speed();
-      vTaskDelay(pdMS_TO_TICKS(5));
-      // tránh watchdog vì task sẽ chay liên tục khi bật mode
+      if (current_time - last_control_time >= CONTROL_PERIOD_US)
+      {
+        last_control_time = current_time;
+        change_motor_speed();
+      }
     }
   }
 }
@@ -336,20 +380,16 @@ void setup()
   }
 
   // MOTOR
-  setup_gpio(PWMA);
   setup_gpio(AIN2);
   setup_gpio(AIN1);
   setup_gpio(STBY);
   setup_gpio(BIN1);
   setup_gpio(BIN2);
-  setup_gpio(PWMB);
+  setup_gpio(VCC);
 
-  // SERVO
-  setup_gpio(PAN);
-  setup_gpio(TILT);
-
-  // Kích hoạt driver, chỗ này phải cần cấp nguồn cho chân VCC (trải nghiệm)
+  // Kích hoạt driver, chỗ này phải cần cấp nguồn cho chân VCC
   gpio_set_level(STBY, 1);
+  gpio_set_level(VCC, 1);
 
   // setup PWM_motor, dùng timer_0, channel_0/1
   setup_pwm_motor(PWMA, PWMB);
@@ -366,10 +406,10 @@ void setup()
   // set hướng xoay bánh cố định vì xe chỉ đi tiến nhanh chậm. có thể chỉnh base_speed
   setup_wheel_direction(1.0);
   change_servor_angle();
+  delay(450); // delay 450ms để servo về vị trí ổn định -> giảm tải và ngốn dòng
 
   // tạo task
-  xTaskCreate(AI_task, "AI mode", 4096, NULL, 3, &AI_task_handler);
-  xTaskCreate(Control_task, "Control mode", 4096, NULL, 3, &Control_task_handler);
+  xTaskCreate(General_control_task, "General control task", 4096, NULL, 4, &General_control_task_handler);
 
   // đăng kí callback của esp-now, sau tạo task vì có thể lệnh đến trước
   esp_now_register_recv_cb(OnDataRecv);
@@ -377,7 +417,10 @@ void setup()
 
 void loop()
 {
-  vTaskDelay(pdMS_TO_TICKS(1000));
+  if (General_control_task_handler != NULL)
+    xTaskNotifyGive(General_control_task_handler);
+
+  vTaskDelay(pdMS_TO_TICKS(1)); // tránh watchdog reset, delay 1ms để task khác chạy
 }
 
 // quy ước: A là bánh trái và ngược lại
