@@ -50,14 +50,12 @@ class inference_node(Node):
         self.model = ort.InferenceSession(MODEL_ONNX_PATH)
         self.input_name = self.model.get_inputs()[0].name
 
-        self.Kp = 0.07
-        self.last_x_error = 0
-        self.last_y_error = 0
+        self.Kp = 0.08
         self.in_w = 320
         self.in_h = 192
         self.max_angle_one_side_horizon = 55
         self.max_angle_one_side_vertical = 35
-        self.base_confidence = 0.5
+        self.base_confidence = 0.7
 
 
         self.last_pan_angle = 90
@@ -93,11 +91,8 @@ class inference_node(Node):
         x_angle_error = -1*int(self.Kp*(x_error / half_width)*self.max_angle_one_side_horizon)
         y_angle_error = -1*int(self.Kp*(y_error / half_height)*self.max_angle_one_side_vertical)
 
-        self.last_x_error = x_error
-        self.last_y_error = y_error
-
-        x_angle_error = max(-3, min(3, x_angle_error))
-        y_angle_error = max(-3, min(3, y_angle_error))
+        x_angle_error = max(-4, min(4, x_angle_error))
+        y_angle_error = max(-4, min(4, y_angle_error))
 
 
         x_aim_angle = max(0, min(180, self.last_pan_angle + x_angle_error))
