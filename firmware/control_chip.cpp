@@ -30,7 +30,7 @@ uint8_t myControllerMsg[5];
 volatile int64_t last_isr_time = 0;
 volatile int64_t last_control_time = 0;
 const int64_t DEBOUNCE_TIME_US = 200000; // 200ms = 200,000 us
-const int64_t CONTROL_TIME_US = 20000;   // 20ms = 20,000 us
+const int64_t CONTROL_TIME_US = 50000;   // 50ms = 50,000 us
 
 void IRAM_ATTR button_interupt_handler(void *arg)
 {
@@ -168,9 +168,11 @@ void loop()
   myControllerMsg[4] = myControllerMsg[0] ^ myControllerMsg[1] ^ myControllerMsg[2] ^ myControllerMsg[3];
 
   // 4. Gửi đi
+  /*
   Serial.printf("steering: %d | speed: %d\n", steering, speed);
   Serial.printf("mode change: %d\n", int(require_mode_changing));
   Serial.println();
+  */
 
   int64_t current_time = esp_timer_get_time();
 
