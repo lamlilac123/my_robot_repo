@@ -30,7 +30,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 
 # Lấy đường dẫn tự động tới file pou.onnx
-model_normal_name = "yellow_wheel.onnx"
+model_normal_name = "final_wheel_detect.onnx"
 pkg_share = get_package_share_directory('yolo_onnx_ros2')
 
 MODEL_ONNX_PATH = os.path.join(pkg_share, 'models', model_normal_name)
@@ -48,18 +48,18 @@ class inference_node(Node):
         self.cap.set(cv2.CAP_PROP_FPS, 30)
         self.get_logger().info(f"fps thực: {self.cap.get(cv2.CAP_PROP_FPS)}")
         
-        self.RECORD = False   # True = ghi clip, False = tắt
+        self.RECORD = True   # True = ghi clip, False = tắt
 
         self.model = ort.InferenceSession(MODEL_ONNX_PATH)
         self.input_name = self.model.get_inputs()[0].name
         
         self.init_tracker()
         self.Kp = 0.08
-        self.in_w = 320
-        self.in_h = 192
+        self.in_w = 352
+        self.in_h = 288
         self.max_angle_one_side_horizon = 55
         self.max_angle_one_side_vertical = 35
-        self.base_confidence = 0.35
+        self.base_confidence = 0.55
 
 
         self.last_pan_angle = 90
@@ -83,7 +83,7 @@ class inference_node(Node):
         self.lost = 0
         self.max_lost = 30            # mất quá 25 khung (khoảng ~1 giây) -> bỏ track
         self.gate_px = 0.25 * 640    # dc cập nhật khi chạy, đây là giá trị đệm
-        self.init_confidence = 0.5  # muốn BẮT ĐẦU track thì phải chắc hơn base_confidence
+        self.init_confidence = 0.6  # muốn BẮT ĐẦU track thì phải chắc hơn base_confidence
 
         kf = cv2.KalmanFilter(4, 2)  # trạng thái [x, y, vx, vy], đo được [x, y]
         kf.transitionMatrix = np.array([[1,0,1,0],
@@ -143,7 +143,8 @@ class inference_node(Node):
             self.last_tilt_angle = y_aim_angle
             #self.get_logger().info(f"X Aim angle: {x_aim_angle} | Y Aim Angle: {y_aim_angle}")
         else:
-            self.get_logger().info(f"trùng lặp data")
+            pass
+            #self.get_logger().info(f"trùng lặp data")
 
     def read_camera(self):
         while rclpy.ok():
@@ -238,6 +239,7 @@ class inference_node(Node):
             cv_img = self.latest_frame        
             H, W, _ = cv_img.shape
             self.gate_px = 0.4 * W    # vật được phép nhảy tối đa ~40% bề ngang ảnh mỗi khung
+            #self.get_logger().info(f"H: {H} | W: {W}")
 
 
             # infer bằng ort
@@ -264,8 +266,9 @@ class inference_node(Node):
                 cv2.rectangle(cv_img, (xmin, ymin), (xmax, ymax), (255, 0, 0), 4)
                 cv2.putText(cv_img, f"{conf:.2f}", (xmin, ymin), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (100, 100, 255), 2, cv2.LINE_AA)
             else:
-                self.get_logger().info(f"mất vật (lost={self.lost}) -> giữ nguyên góc")
-
+                pass
+                #self.get_logger().info(f"mất vật (lost={self.lost}) -> giữ nguyên góc")
+                
             self.record_frame(cv_img)
             t3 = time.perf_counter()
             cv2.imshow('visualization', cv_img)
@@ -276,7 +279,7 @@ class inference_node(Node):
             # đo được: preprocess~1ms | inference~14ms | postprocess~3ms | visualization~6ms  
             # tổng cả thread infer khoảng 22ms-30ms
 
-            #self.get_logger().info(f"pre {1000*(t1-t0):.0f} | infer {1000*(t2-t1):.0f} | track {1000*(t2b-t2):.0f} | post {1000*(t3-t2):.0f} | show {1000*(t4-t3):.0f} ms")
+           # self.get_logger().info(f"pre {1000*(t1-t0):.0f} | infer {1000*(t2-t1):.0f} | track {1000*(t2b-t2):.0f} | post {1000*(t3-t2):.0f} | show {1000*(t4-t3):.0f} ms")
 
 
 
